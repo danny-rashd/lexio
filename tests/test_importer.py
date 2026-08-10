@@ -70,8 +70,8 @@ def test_parse_valid_csv_with_native():
     path = _write("term,definition,native\nkonnichiwa,hello,こんにちは\narigatou,thank you,ありがとう\n")
     rows = parse_vocab_file(path)
     assert rows == [
-        {"term": "konnichiwa", "definition": "hello", "native": "こんにちは", "sentence": None, "ipa": None, "notes": None},
-        {"term": "arigatou", "definition": "thank you", "native": "ありがとう", "sentence": None, "ipa": None, "notes": None},
+        {"term": "konnichiwa", "definition": "hello", "native": "こんにちは", "sentence": None, "ipa": None, "notes": None, "distractors": None},
+        {"term": "arigatou", "definition": "thank you", "native": "ありがとう", "sentence": None, "ipa": None, "notes": None, "distractors": None},
     ]
 
 
@@ -107,7 +107,7 @@ def test_parse_general_topic_csv_without_native():
     path = _write("term,definition\nTreaty of Versailles,Ended WWI in 1919\n")
     rows = parse_vocab_file(path)
     assert rows == [
-        {"term": "Treaty of Versailles", "definition": "Ended WWI in 1919", "native": None, "sentence": None, "ipa": None, "notes": None},
+        {"term": "Treaty of Versailles", "definition": "Ended WWI in 1919", "native": None, "sentence": None, "ipa": None, "notes": None, "distractors": None},
     ]
 
 
@@ -123,7 +123,7 @@ def test_parse_skips_comment_lines_before_header():
     )
     rows = parse_vocab_file(path)
     assert rows == [
-        {"term": "Hesse", "definition": "Wiesbaden", "native": None, "sentence": None, "ipa": None, "notes": None},
+        {"term": "Hesse", "definition": "Wiesbaden", "native": None, "sentence": None, "ipa": None, "notes": None, "distractors": None},
     ]
 
 
@@ -246,3 +246,58 @@ def test_card_distractors_defaults_to_none(db_session):
     db_session.commit()
 
     assert card.distractors is None
+
+
+# ── distractors column parsing ────────────────────────────────────────────────
+
+def test_parse_reads_seventh_column_as_distractors():
+    path = _write(
+        "term,definition,native,sentence,ipa,notes,distractors\n"
+        "Event Grid,Event-driven service,,,,,Service Bus|Event Hub|Notification Hub\n"
+    )
+    rows = parse_vocab_file(path)
+    assert rows[0]["distractors"] == "Service Bus|Event Hub|Notification Hub"
+
+
+def test_parse_six_column_file_yields_none_distractors():
+    path = _write("term,definition,native\nhola,hello,\n")
+    rows = parse_vocab_file(path)
+    assert rows[0]["distractors"] is None
+
+
+def test_parse_empty_seventh_column_yields_none():
+    path = _write("term,definition,native,sentence,ipa,notes,distractors\nhola,hello,,,,,\n")
+    rows = parse_vocab_file(path)
+    assert rows[0]["distractors"] is None
+
+
+def test_import_persists_distractors(db_session):
+    from app.models.card import Card
+
+    path = _write(
+        "term,definition,native,sentence,ipa,notes,distractors\n"
+        "Event Grid,Event-driven service,,,,,Service Bus|Event Hub\n"
+    )
+    import_vocab_file(db_session, "general", "azure", "az-204", path)
+
+    card = db_session.query(Card).filter(Card.term == "Event Grid").one()
+    assert card.distractors == "Service Bus|Event Hub"
+
+
+def test_reimport_backfills_distractors_onto_existing_card(db_session):
+    from app.models.card import Card
+
+    without = _write("term,definition,native\nEvent Grid,Event-driven service,\n")
+    import_vocab_file(db_session, "general", "azure", "az-204", without)
+    card = db_session.query(Card).filter(Card.term == "Event Grid").one()
+    assert card.distractors is None
+
+    with_dist = _write(
+        "term,definition,native,sentence,ipa,notes,distractors\n"
+        "Event Grid,Event-driven service,,,,,Service Bus|Event Hub\n"
+    )
+    batch = import_vocab_file(db_session, "general", "azure", "az-204", with_dist)
+
+    db_session.refresh(card)
+    assert card.distractors == "Service Bus|Event Hub"
+    assert batch.rows_inserted == 0
