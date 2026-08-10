@@ -284,7 +284,7 @@ def _process_language(db, language: str, use_api: bool, batch_size: int = 20) ->
     print(f"  {language.upper()}")
     print(f"{'='*60}")
 
-    deck = db.query(Deck).filter(Deck.language == language).first()
+    deck = db.query(Deck).filter(Deck.subject == language).first()
     if not deck:
         print("  No deck found — skipping.")
         return
@@ -297,10 +297,10 @@ def _process_language(db, language: str, use_api: bool, batch_size: int = 20) ->
     verb_cards = [
         c for c in
         db.query(Card).filter(Card.deck_id == deck.id, Card.is_active.is_(True)).all()
-        if _is_verb(c.meaning) and c.id not in existing_card_ids
+        if _is_verb(c.definition) and c.id not in existing_card_ids
     ]
     already = db.query(Conjugation).join(Card).filter(
-        Card.deck_id == deck.id, Card.meaning.ilike("to %")
+        Card.deck_id == deck.id, Card.definition.ilike("to %")
     ).count()
 
     print(f"  Verbs to process: {len(verb_cards)}  |  Already done: {already}")
@@ -313,7 +313,7 @@ def _process_language(db, language: str, use_api: bool, batch_size: int = 20) ->
 
     if not use_api:
         for card in verb_cards:
-            data = _mlconjug_extract(card.word, language)
+            data = _mlconjug_extract(card.term, language)
             if data:
                 db.add(Conjugation(card_id=card.id, data=json.dumps(data, ensure_ascii=False)))
                 inserted += 1
@@ -323,7 +323,7 @@ def _process_language(db, language: str, use_api: bool, batch_size: int = 20) ->
 
     for i in range(0, len(verb_cards), batch_size):
         batch = verb_cards[i : i + batch_size]
-        rows = [{"word": c.word, "meaning": c.meaning, "native": c.native} for c in batch]
+        rows = [{"word": c.term, "meaning": c.definition, "native": c.native} for c in batch]
         print(f"  Batch {i//batch_size + 1}/{(len(verb_cards)-1)//batch_size + 1}  ({len(batch)} verbs)...", end=" ", flush=True)
         try:
             results = _generate_api_batch(language, rows)

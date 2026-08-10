@@ -34,17 +34,24 @@ def main() -> None:
         }
 
         inserted = 0
+        already_seeded = 0
+        no_matching_card = 0
         for rec in records:
             if rec["key"] in existing_keys:
+                already_seeded += 1
                 continue
             card = db.query(Card).filter(Card.idempotency_key == rec["key"]).first()
             if not card:
+                no_matching_card += 1
                 continue
             db.add(Conjugation(card_id=card.id, data=json.dumps(rec["data"], ensure_ascii=False)))
             inserted += 1
 
         db.commit()
-        print(f"Seeded {inserted} conjugation records (skipped {len(records) - inserted} existing).")
+        print(
+            f"Seeded {inserted} conjugation records "
+            f"(skipped {already_seeded} already seeded, {no_matching_card} with no matching card)."
+        )
     finally:
         db.close()
 
