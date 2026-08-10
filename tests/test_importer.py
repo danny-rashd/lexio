@@ -210,3 +210,39 @@ def test_import_413_response_contains_readable_message(client, seeded_user):
         files={"file": ("test.csv", _over_limit_content(), "text/csv")},
     )
     assert "Maximum size" in res.json()["detail"]
+
+
+# ── Card.distractors column ───────────────────────────────────────────────────
+
+def test_card_has_nullable_distractors_column(db_session):
+    from app.models.card import Card, Deck
+
+    deck = Deck(category="general", subject="azure", topic="az-204")
+    db_session.add(deck)
+    db_session.flush()
+
+    card = Card(
+        deck_id=deck.id,
+        term="Which service enables an event-driven model?",
+        definition="Event Grid",
+        distractors="Service Bus|Event Hub|Notification Hub",
+        idempotency_key="k1",
+    )
+    db_session.add(card)
+    db_session.commit()
+
+    assert card.distractors == "Service Bus|Event Hub|Notification Hub"
+
+
+def test_card_distractors_defaults_to_none(db_session):
+    from app.models.card import Card, Deck
+
+    deck = Deck(category="language", subject="spanish", topic="basics")
+    db_session.add(deck)
+    db_session.flush()
+
+    card = Card(deck_id=deck.id, term="hola", definition="hello", idempotency_key="k2")
+    db_session.add(card)
+    db_session.commit()
+
+    assert card.distractors is None
