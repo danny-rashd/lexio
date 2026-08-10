@@ -54,6 +54,7 @@ def create_card(
         term=body.term,
         definition=body.definition,
         native=body.native,
+        distractors=body.distractors,
         idempotency_key=key,
         source_log_id=body.source_log_id,
     )
@@ -100,6 +101,8 @@ def update_card(
     card.sentence = body.sentence.strip() or None
     card.ipa      = body.ipa.strip() or None
     card.notes    = body.notes.strip() or None
+    if body.distractors is not None:
+        card.distractors = body.distractors.strip() or None
     db.commit()
     db.refresh(card)
     return card

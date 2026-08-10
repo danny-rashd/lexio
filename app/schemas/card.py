@@ -32,7 +32,7 @@ class CardUpdate(BaseModel):
     sentence: str = ''
     ipa: str = ''
     notes: str = ''
-    distractors: str = ''
+    distractors: str | None = None
 
 
 class CardResponse(BaseModel):

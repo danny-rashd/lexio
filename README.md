@@ -190,7 +190,7 @@ Event Grid,Event-driven messaging service,,,,,Service Bus|Event Hub|Notification
 - Lines starting with `#` are comments and are skipped
 - Rows with an empty word or meaning are skipped
 - UTF-8 encoding recommended (cp1252 and latin-1 are also accepted)
-- Re-importing the same file is safe — duplicates are skipped; sentence/ipa/notes are backfilled for existing cards that lack them
+- Re-importing the same file is safe — duplicates are skipped; sentence/ipa/notes/distractors are backfilled for existing cards that lack them
 
 ---
 
