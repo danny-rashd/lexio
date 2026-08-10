@@ -184,9 +184,17 @@ def export_deck(
     buf.write(f"# cards: {len(cards)}\n")
 
     writer = csv.writer(buf)
-    writer.writerow(["term", "definition", "native"])
+    writer.writerow(["term", "definition", "native", "sentence", "ipa", "notes", "distractors"])
     for card in cards:
-        writer.writerow([card.term, card.definition, card.native or ""])
+        writer.writerow([
+            card.term,
+            card.definition,
+            card.native or "",
+            card.sentence or "",
+            card.ipa or "",
+            card.notes or "",
+            card.distractors or "",
+        ])
 
     filename = f"{deck.subject}_{deck.topic}.lex"
     return Response(
