@@ -49,6 +49,57 @@ def get_distractor_pool(db: Session, subject: str, exclude_card_id: int) -> list
     )
 
 
+def resolve_authored_options(card: Card, pool_cards: list[Card]) -> list[str]:
+    """
+    Resolve up to three wrong-answer strings for a card's forward MCQ question.
+
+    Args:
+        card (Card): The card being tested. Its pipe-delimited 'distractors'
+            field supplies the authored wrong answers.
+        pool_cards (list[Card]): Fallback cards whose definitions top up the
+            list when the card has fewer than three authored distractors.
+
+    Returns:
+        list[str]: At most three wrong-answer strings, authored ones first.
+
+    Notes:
+        Authored entries equal to the card's own definition are dropped before
+        top-up, so a mis-authored row cannot put the correct answer on screen
+        twice. Comparison uses normalize_text(), matching check_answer(), so
+        casing and diacritics do not create duplicates. When more than three
+        authored distractors survive, three are sampled at random. Callers
+        should only use this for the word_to_meaning direction — authored
+        distractors are wrong answers and are meaningless in reverse.
+    """
+    norm_correct = normalize_text(card.definition)
+    options: list[str] = []
+    seen: set[str] = {norm_correct}
+
+    for raw in (card.distractors or "").split("|"):
+        text = raw.strip()
+        if not text:
+            continue
+        norm = normalize_text(text)
+        if norm in seen:
+            continue
+        seen.add(norm)
+        options.append(text)
+
+    if len(options) > 3:
+        options = random.sample(options, 3)
+
+    for pool_card in pool_cards:
+        if len(options) >= 3:
+            break
+        norm = normalize_text(pool_card.definition)
+        if norm in seen:
+            continue
+        seen.add(norm)
+        options.append(pool_card.definition)
+
+    return options[:3]
+
+
 def select_cards_for_test(db: Session, deck_id: int, count: int) -> list[Card]:
     """
     Select cards for a single-deck Test session.
@@ -149,7 +200,13 @@ def pick_direction(
         Preferences 3_only and 4_only fall back to direction 1 and 2
         respectively when card.native is empty. Big Test always passes
         '1_and_2' so directions 3 and 4 are never used across languages.
+        A card with authored distractors is always forward-only: authored
+        distractors are wrong answers, so the reverse direction cannot use
+        them. This overrides every preference, including an explicit 2_only.
     """
+    if card.distractors:
+        return "word_to_meaning"
+
     has_native = bool(card.native)
 
     if preference == "1_only":
@@ -211,6 +268,9 @@ def build_mcq_question(
     Notes:
         Options are shuffled so the correct answer appears at a random position.
         Direction 1 attaches the native field to the response for display.
+        When the card has authored distractors, the forward direction uses
+        them (topped up from the pool if fewer than three) instead of pool
+        definitions. Cards without them take the pool path unchanged.
     """
     if direction == "word_to_meaning":
         if category == "general" and template_forward:
@@ -220,7 +280,10 @@ def build_mcq_question(
         else:
             question = f"What does '{card.term}' mean?"
         correct = card.definition
-        options = [correct] + [d.definition for d in distractors]
+        if card.distractors:
+            options = [correct] + resolve_authored_options(card, distractors)
+        else:
+            options = [correct] + [d.definition for d in distractors]
     elif direction == "meaning_to_word":
         if category == "general" and template_reverse:
             question = template_reverse.replace("{term}", card.term).replace("{definition}", card.definition)

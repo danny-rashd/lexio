@@ -27,6 +27,7 @@ class FakeCard:
     definition: str
     native: str | None = None
     deck_id: int = 1
+    distractors: str | None = None
 
 
 @dataclass
@@ -332,3 +333,72 @@ def test_big_test_direction_locked_to_1_and_2():
     for _ in range(50):
         d = pick_direction("1_and_2", card)
         assert d in ("word_to_meaning", "meaning_to_word")
+
+
+# ── Authored distractors ──────────────────────────────────────────────────────
+
+def _pool(n: int = 3) -> list[FakeCard]:
+    return [FakeCard(id=100 + i, term=f"pool{i}", definition=f"pool def {i}") for i in range(n)]
+
+
+def test_authored_distractors_are_used_verbatim():
+    card = FakeCard(
+        id=1, term="Which service is event-driven?", definition="Event Grid",
+        distractors="Service Bus|Event Hub|Notification Hub",
+    )
+    q = build_mcq_question(card, _pool(), "word_to_meaning", category="general")
+
+    assert set(q["options"]) == {
+        "Event Grid", "Service Bus", "Event Hub", "Notification Hub",
+    }
+    assert q["correct_answer"] == "Event Grid"
+
+
+def test_authored_distractors_top_up_from_pool_when_fewer_than_three():
+    card = FakeCard(id=1, term="Q", definition="Correct", distractors="Wrong A|Wrong B")
+    q = build_mcq_question(card, _pool(), "word_to_meaning", category="general")
+
+    assert len(q["options"]) == 4
+    assert {"Correct", "Wrong A", "Wrong B"} <= set(q["options"])
+    assert len([o for o in q["options"] if o.startswith("pool def")]) == 1
+
+
+def test_authored_entry_matching_correct_answer_is_dropped_then_topped_up():
+    card = FakeCard(id=1, term="Q", definition="Event Grid",
+                    distractors="Event Grid|Service Bus|Event Hub")
+    q = build_mcq_question(card, _pool(), "word_to_meaning", category="general")
+
+    assert len(q["options"]) == 4
+    assert q["options"].count("Event Grid") == 1
+    assert {"Service Bus", "Event Hub"} <= set(q["options"])
+
+
+def test_more_than_three_authored_distractors_are_sampled_to_three():
+    card = FakeCard(id=1, term="Q", definition="Correct",
+                    distractors="A|B|C|D|E")
+    q = build_mcq_question(card, _pool(), "word_to_meaning", category="general")
+
+    assert len(q["options"]) == 4
+    assert "Correct" in q["options"]
+
+
+def test_card_without_distractors_uses_pool_exactly_as_before():
+    card = FakeCard(id=1, term="hola", definition="hello")
+    pool = _pool()
+    q = build_mcq_question(card, pool, "word_to_meaning")
+
+    assert set(q["options"]) == {"hello", "pool def 0", "pool def 1", "pool def 2"}
+
+
+def test_pick_direction_forces_forward_for_authored_distractors():
+    card = FakeCard(id=1, term="Q", definition="A", distractors="X|Y|Z")
+
+    assert pick_direction("2_only", card) == "word_to_meaning"
+    assert pick_direction("random", card) == "word_to_meaning"
+    assert pick_direction("all_available", card) == "word_to_meaning"
+
+
+def test_pick_direction_unchanged_without_distractors():
+    card = FakeCard(id=1, term="hola", definition="hello")
+
+    assert pick_direction("2_only", card) == "meaning_to_word"
