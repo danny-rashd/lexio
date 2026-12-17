@@ -103,28 +103,6 @@ def get_history(
     return query.order_by(EssaySubmission.submitted_at.desc()).limit(limit).all()
 
 
-@router.get("/{essay_id}")
-def get_essay(
-    essay_id: int,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-) -> dict:
-    sub = db.query(EssaySubmission).filter(
-        EssaySubmission.id == essay_id, EssaySubmission.user_id == current_user.id
-    ).first()
-    if not sub:
-        raise HTTPException(status_code=404, detail="Essay not found")
-    return {
-        "id": sub.id,
-        "language": sub.language,
-        "text": sub.text,
-        "word_count": sub.word_count,
-        "overall_score": sub.overall_score,
-        "evaluation": json.loads(sub.evaluation),
-        "submitted_at": sub.submitted_at,
-    }
-
-
 @router.get("/stats")
 def get_essay_stats(
     db: Session = Depends(get_db),
@@ -168,3 +146,25 @@ def get_essay_stats(
 
     return {"total": total, "average_score": avg_score, "best_score": best_score,
             "by_language": by_language, "recent": recent, "trend_by_language": trend_by_language}
+
+
+@router.get("/{essay_id}")
+def get_essay(
+    essay_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    sub = db.query(EssaySubmission).filter(
+        EssaySubmission.id == essay_id, EssaySubmission.user_id == current_user.id
+    ).first()
+    if not sub:
+        raise HTTPException(status_code=404, detail="Essay not found")
+    return {
+        "id": sub.id,
+        "language": sub.language,
+        "text": sub.text,
+        "word_count": sub.word_count,
+        "overall_score": sub.overall_score,
+        "evaluation": json.loads(sub.evaluation),
+        "submitted_at": sub.submitted_at,
+    }

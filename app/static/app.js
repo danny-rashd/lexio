@@ -815,32 +815,24 @@ async function showHome() {
   document.getElementById('home-weakest-drill').classList.add('hidden');
   _fetchAndRenderDailyGoal();
 
-  const [decksRes, streakRes] = await Promise.all([
+  // One parallel round: decks, all deck stats (single batch request), and home widgets
+  const [decksRes, streakRes, , deckStatsRes, wotdRes, forecastRes, weakestRes] = await Promise.all([
     api('GET', '/api/decks'),
     api('GET', '/api/progress/streak'),
     _loadHiddenSubjects(),
+    api('GET', '/api/progress/deck-stats').catch(() => null),
+    api('GET', '/api/progress/word-of-day').catch(() => null),
+    api('GET', '/api/progress/due-forecast').catch(() => null),
+    api('GET', '/api/progress/weakest?limit=20').catch(() => null),
   ]);
 
   if (!decksRes) return;
   App.decks = decksRes.ok ? await decksRes.json() : [];
 
-  // Fetch per-deck stats, word-of-day, forecast, and weakest in parallel
   const statsMap = {};
-  if (App.decks.length) {
-    const statsArr = await Promise.all(
-      App.decks.map(d =>
-        api('GET', `/api/progress/stats?deck_id=${d.id}`)
-          .then(r => r?.ok ? r.json() : null).catch(() => null)
-      )
-    );
-    App.decks.forEach((d, i) => { if (statsArr[i]) statsMap[d.id] = statsArr[i]; });
+  if (deckStatsRes?.ok) {
+    for (const s of await deckStatsRes.json()) statsMap[s.deck_id] = s;
   }
-
-  const [wotdRes, forecastRes, weakestRes] = await Promise.all([
-    api('GET', '/api/progress/word-of-day').catch(() => null),
-    api('GET', '/api/progress/due-forecast').catch(() => null),
-    api('GET', '/api/progress/weakest?limit=20').catch(() => null),
-  ]);
 
   // Streak strip
   if (streakRes?.ok) {
