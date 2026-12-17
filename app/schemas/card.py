@@ -21,6 +21,7 @@ class CardCreate(BaseModel):
     sentence: str | None = None
     ipa: str | None = None
     notes: str | None = None
+    distractors: str | None = None
     source_log_id: int | None = None
 
 
@@ -31,6 +32,7 @@ class CardUpdate(BaseModel):
     sentence: str = ''
     ipa: str = ''
     notes: str = ''
+    distractors: str | None = None
 
 
 class CardResponse(BaseModel):
@@ -42,6 +44,7 @@ class CardResponse(BaseModel):
     sentence: str | None
     ipa: str | None
     notes: str | None
+    distractors: str | None
     idempotency_key: str
     is_active: bool
     created_at: datetime

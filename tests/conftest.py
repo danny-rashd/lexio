@@ -2,6 +2,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
 
 from app.database import Base, get_db
 from app.main import app
@@ -11,7 +12,20 @@ from app.services.auth import hash_password
 
 @pytest.fixture
 def db_session():
-    engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False})
+    # StaticPool: a single shared connection is reused across all threads.
+    # SQLAlchemy's default pool for "sqlite:///:memory:" is SingletonThreadPool,
+    # which hands out a separate (and separately empty) in-memory database per
+    # OS thread. FastAPI runs sync path operations in a worker thread (via
+    # anyio's threadpool), which is a different thread than the one that ran
+    # Base.metadata.create_all()/fixture setup here — so without StaticPool,
+    # requests can intermittently hit a connection with no tables at all
+    # ("no such table: users"). StaticPool avoids that by using one physical
+    # connection for the whole engine regardless of calling thread.
+    engine = create_engine(
+        "sqlite:///:memory:",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
     Base.metadata.create_all(bind=engine)
     Session = sessionmaker(bind=engine)
     session = Session()

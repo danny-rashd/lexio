@@ -57,7 +57,7 @@ def parse_vocab_file(file_path: Path) -> list[dict]:
 
     Returns:
         list[dict]: Each dict has keys 'term', 'definition', 'native',
-        'sentence', 'ipa', 'notes'. Header row is excluded. Rows with empty
+        'sentence', 'ipa', 'notes', 'distractors'. Header row is excluded. Rows with empty
         definition are skipped. Comment lines (starting with '#') are skipped.
 
     Notes:
@@ -96,11 +96,13 @@ def parse_vocab_file(file_path: Path) -> list[dict]:
             sentence = row[3].strip() if len(row) > 3 else ""
             ipa      = row[4].strip() if len(row) > 4 else ""
             notes    = row[5].strip() if len(row) > 5 else ""
+            distractors = row[6].strip() if len(row) > 6 else ""
             if not term or not definition:
                 continue
             rows.append({
                 "term": term, "definition": definition, "native": native or None,
                 "sentence": sentence or None, "ipa": ipa or None, "notes": notes or None,
+                "distractors": distractors or None,
             })
 
     return rows
@@ -171,6 +173,7 @@ def import_rows(
                 sentence=r.get("sentence"),
                 ipa=r.get("ipa"),
                 notes=r.get("notes"),
+                distractors=r.get("distractors"),
                 idempotency_key=key,
             ))
         elif key in existing_keys:
@@ -178,6 +181,7 @@ def import_rows(
             if r.get("sentence"): updates["sentence"] = r["sentence"]
             if r.get("ipa"):      updates["ipa"]      = r["ipa"]
             if r.get("notes"):    updates["notes"]    = r["notes"]
+            if r.get("distractors"): updates["distractors"] = r["distractors"]
             if updates:
                 for field, value in updates.items():
                     db.query(Card).filter(

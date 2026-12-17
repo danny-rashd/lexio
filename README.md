@@ -8,7 +8,7 @@ A personal language flashcard web app. Study vocabulary across six languages wit
 
 ### Study
 - **6 languages** — Spanish, French, German, Norwegian, Japanese, Mandarin
-- **4 quiz modes** — Multiple Choice (MCQ), Typing, Flashcard, Cloze (fill-in-the-blank with example sentences)
+- **4 quiz modes** — Multiple Choice (MCQ), Typing, Flashcard, Cloze (fill-in-the-blank with example sentences). Language decks support all four; general decks support MCQ and Flashcard only.
 - **4 quiz directions** — Word→Meaning, Meaning→Word, Characters→Meaning, Characters→Reading
 - **Hint system** — letter-reveal hints for typing mode (up to 3 presses)
 - **Text-to-speech** — 🔊 button on every quiz card and browse row; uses Google Cloud Neural2/WaveNet voices when `GOOGLE_TTS_API_KEY` is set, falls back to browser Web Speech API otherwise
@@ -34,6 +34,7 @@ A personal language flashcard web app. Study vocabulary across six languages wit
 - **Deck export** — download any deck as a `.lex` file (CSV with metadata comments); re-import preserves language and topic automatically
 - **Deck delete** — hard delete a deck and all its cards from the UI
 - **Browse** — paginated, searchable card table with sticky first column on mobile
+- **Authored MCQ distractors** — cards can ship their own wrong answers via the `distractors` column instead of borrowing definitions from unrelated cards
 
 ### Translation
 - **Bidirectional translation** — translate text between English, Spanish, French, German, Norwegian, Japanese, and Mandarin using Google Cloud Translation API
@@ -123,7 +124,7 @@ DEMO_PASSWORD=demo
 JWT_EXPIRE_MINUTES=10080
 TYPING_FUZZY_THRESHOLD=0.85
 DEFAULT_QUIZ_CARD_COUNT=20
-DATA_DIR=./data/languages
+DATA_DIR=./data/decks
 ESSAY_MIN_WORDS=20
 ESSAY_MAX_WORDS=500
 DEEPSEEK_API_KEY=          # required for CJK text parsing
@@ -144,7 +145,7 @@ python scripts/seed_user.py
 ### 4. (Optional) Pre-load vocabulary and conjugations
 
 ```bash
-python scripts/bulk_import.py       # import all CSVs in data/languages/
+python scripts/bulk_import.py       # import all CSVs in data/decks/
 python scripts/seed_conjugations.py # seed verb conjugation data
 ```
 
@@ -171,10 +172,9 @@ pytest tests/ -v
 ## Vocabulary format
 
 ```csv
-word,meaning,native,sentence,ipa,notes
-konnichiwa,hello,こんにちは,{{konnichiwa}}、元気ですか？,,A general greeting
-café,coffee,,Je voudrais un {{café}}.,/ka.fe/,
-学习,to study,xuéxí,我喜欢{{学习}}。,,
+word,meaning,native,sentence,ipa,notes,distractors
+konnichiwa,hello,こんにちは,{{konnichiwa}}、元気ですか？,,A general greeting,
+Event Grid,Event-driven messaging service,,,,,Service Bus|Event Hub|Notification Hub
 ```
 
 | Column | Required | Notes |
@@ -185,11 +185,12 @@ café,coffee,,Je voudrais un {{café}}.,/ka.fe/,
 | `sentence` | No | Example sentence; wrap the target word in `{{word}}` for cloze mode |
 | `ipa` | No | IPA pronunciation |
 | `notes` | No | Free-text notes shown on card reveal |
+| `distractors` | No | Pipe-separated wrong answers for MCQ (`a\|b\|c`). When set, the card is quizzed forward-only and these replace pool-generated options. |
 
 - Lines starting with `#` are comments and are skipped
 - Rows with an empty word or meaning are skipped
 - UTF-8 encoding recommended (cp1252 and latin-1 are also accepted)
-- Re-importing the same file is safe — duplicates are skipped; sentence/ipa/notes are backfilled for existing cards that lack them
+- Re-importing the same file is safe — duplicates are skipped; sentence/ipa/notes/distractors are backfilled for existing cards that lack them
 
 ---
 
@@ -246,7 +247,7 @@ git push origin main   # triggers automatic redeploy on Railway
 | `VAPID_PUBLIC_KEY` | — | Optional; required for push notifications |
 | `VAPID_PRIVATE_KEY` | — | Optional; required for push notifications |
 | `VAPID_SUBJECT` | — | Optional; contact email for push notifications |
-| `DATA_DIR` | `./data/languages` | Vocabulary file directory |
+| `DATA_DIR` | `./data/decks` | Vocabulary file directory |
 | `TYPING_FUZZY_THRESHOLD` | `0.85` | SequenceMatcher ratio for fuzzy typing match |
 | `DEFAULT_QUIZ_CARD_COUNT` | `20` | Default cards per session |
 | `BIG_TEST_CARD_OPTIONS` | `10,20,50,100` | Allowed card counts for Total Recall |
@@ -310,12 +311,12 @@ lexio/
 │   └── static/              — Vanilla JS/HTML/CSS single-page frontend + PWA manifest
 ├── alembic/                 — Database migrations
 ├── data/
-│   ├── languages/           — Vocabulary CSVs (auto-imported on deploy)
+│   ├── decks/               — Deck CSVs by category/subject/topic (auto-imported on deploy)
 │   └── conjugations.json    — Verb conjugation data (seeded on deploy)
 ├── scripts/
 │   ├── seed_user.py         — Create admin + demo users (idempotent)
 │   ├── seed_conjugations.py — Seed conjugation data from conjugations.json (idempotent)
-│   ├── bulk_import.py       — Import all vocab files in data/languages/ (idempotent)
+│   ├── bulk_import.py       — Import all vocab files in data/decks/ (idempotent)
 │   ├── generate_sentences.py — Generate example sentences for cards via AI
 │   ├── generate_ipa.py      — Generate IPA pronunciations for cards via AI
 │   ├── generate_notes.py    — Generate usage notes for cards via AI

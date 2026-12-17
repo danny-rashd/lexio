@@ -267,5 +267,5 @@ def test_write_then_parse_vocab_file_does_not_produce_bogus_row():
     write_template_comments(path, "What is the capital of {term}?", "Which state has {definition}?")
     rows = parse_vocab_file(path)
     assert rows == [
-        {"term": "Hesse", "definition": "Wiesbaden", "native": None, "sentence": None, "ipa": None, "notes": None},
+        {"term": "Hesse", "definition": "Wiesbaden", "native": None, "sentence": None, "ipa": None, "notes": None, "distractors": None},
     ]

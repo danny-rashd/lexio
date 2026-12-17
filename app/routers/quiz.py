@@ -198,6 +198,22 @@ def start_quiz(
             else:
                 cards = select_cards_for_big_test(db, body.card_count, subjects=body.subjects or None, user_id=current_user.id)
 
+        if mode in ("typing", "cloze"):
+            cards_before_mode_filter = bool(cards)
+            general_ids = {
+                row.id
+                for row in db.query(Card.id)
+                .join(Deck, Deck.id == Card.deck_id)
+                .filter(Card.id.in_([c.id for c in cards]), Deck.category == "general")
+                .all()
+            }
+            cards = [c for c in cards if c.id not in general_ids]
+            if cards_before_mode_filter and not cards:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Typing and cloze modes are only available for language decks.",
+                )
+
         if mode == "cloze":
             cards = [c for c in cards if c.sentence]
             if not cards:

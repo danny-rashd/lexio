@@ -815,32 +815,24 @@ async function showHome() {
   document.getElementById('home-weakest-drill').classList.add('hidden');
   _fetchAndRenderDailyGoal();
 
-  const [decksRes, streakRes] = await Promise.all([
+  // One parallel round: decks, all deck stats (single batch request), and home widgets
+  const [decksRes, streakRes, , deckStatsRes, wotdRes, forecastRes, weakestRes] = await Promise.all([
     api('GET', '/api/decks'),
     api('GET', '/api/progress/streak'),
     _loadHiddenSubjects(),
+    api('GET', '/api/progress/deck-stats').catch(() => null),
+    api('GET', '/api/progress/word-of-day').catch(() => null),
+    api('GET', '/api/progress/due-forecast').catch(() => null),
+    api('GET', '/api/progress/weakest?limit=20').catch(() => null),
   ]);
 
   if (!decksRes) return;
   App.decks = decksRes.ok ? await decksRes.json() : [];
 
-  // Fetch per-deck stats, word-of-day, forecast, and weakest in parallel
   const statsMap = {};
-  if (App.decks.length) {
-    const statsArr = await Promise.all(
-      App.decks.map(d =>
-        api('GET', `/api/progress/stats?deck_id=${d.id}`)
-          .then(r => r?.ok ? r.json() : null).catch(() => null)
-      )
-    );
-    App.decks.forEach((d, i) => { if (statsArr[i]) statsMap[d.id] = statsArr[i]; });
+  if (deckStatsRes?.ok) {
+    for (const s of await deckStatsRes.json()) statsMap[s.deck_id] = s;
   }
-
-  const [wotdRes, forecastRes, weakestRes] = await Promise.all([
-    api('GET', '/api/progress/word-of-day').catch(() => null),
-    api('GET', '/api/progress/due-forecast').catch(() => null),
-    api('GET', '/api/progress/weakest?limit=20').catch(() => null),
-  ]);
 
   // Streak strip
   if (streakRes?.ok) {
@@ -935,7 +927,15 @@ async function showHome() {
       section.classList.remove('hidden');
 
       document.getElementById('btn-weakest-drill').onclick = async () => {
-        const cardIds = weakCards.map(c => c.card_id);
+        const generalSubjects = new Set(
+          App.decks.filter(d => d.category === 'general').map(d => d.subject)
+        );
+        const drillCards = weakCards.filter(c => !generalSubjects.has(c.subject));
+        if (!drillCards.length) {
+          await showAlert('Your weakest cards are all in general decks, which do not support typing mode.');
+          return;
+        }
+        const cardIds = drillCards.map(c => c.card_id);
         const btn = document.getElementById('btn-weakest-drill');
         setLoading(btn, true);
         const res = await api('POST', '/api/quiz/start', {
@@ -1175,7 +1175,7 @@ function showTestSetup(preselectedDeck) {
   selTopic.disabled = locked;
 
   updateTopics(preselectedDeck?.id);
-  renderModeGrid('test-mode-grid', App.testMode, lang => lang !== null);
+  renderModeGrid('test-mode-grid', App.testMode, null);
   renderDirectionGrid(selLang.value);
 
   selLang.addEventListener('change', () => {
@@ -1243,6 +1243,10 @@ function renderDirectionGrid(subject) {
     grid.appendChild(btn);
   });
 
+  const allowedModes = category === 'general' ? ['mcq', 'flashcard'] : null;
+  if (allowedModes && !allowedModes.includes(App.testMode)) App.testMode = 'mcq';
+  renderModeGrid('test-mode-grid', App.testMode, allowedModes);
+
   checkMcqAvailability(subject);
 }
 
@@ -1259,7 +1263,8 @@ function checkMcqAvailability(subject) {
   mcqBtn.disabled = tooFew;
   warning.classList.toggle('hidden', !tooFew);
   if (tooFew && App.testMode === 'mcq') {
-    App.testMode = 'typing';
+    const category = App.decks.find(d => d.subject === subject)?.category || 'language';
+    App.testMode = category === 'general' ? 'flashcard' : 'typing';
     document.querySelectorAll('#test-mode-grid .mode-card').forEach(b => {
       b.classList.toggle('active', b.dataset.mode === App.testMode);
     });
@@ -1273,11 +1278,14 @@ const MODE_INFO = [
   { key: 'cloze',      label: 'Cloze',            desc: 'Fill in the blank from an example sentence' },
 ];
 
-function renderModeGrid(gridId, activeMode, _filter) {
+function renderModeGrid(gridId, activeMode, allowedModes) {
   const grid = document.getElementById(gridId);
   grid.className = 'mode-grid-cards';
   grid.innerHTML = '';
-  MODE_INFO.forEach(({ key, label, desc }) => {
+  const modes = allowedModes
+    ? MODE_INFO.filter(({ key }) => allowedModes.includes(key))
+    : MODE_INFO;
+  modes.forEach(({ key, label, desc }) => {
     const btn = document.createElement('button');
     btn.className    = `mode-card${activeMode === key ? ' active' : ''}`;
     btn.dataset.mode = key;

@@ -92,41 +92,60 @@ def get_weakest_cards(db: Session, user_id: int, limit: int = 20) -> list[dict]:
         Sorted DESC by weakness_score.
 
     Notes:
-        Cards never seen rank highest (weakness_score = 1.0).
+        Only cards seen at least twice with a non-zero weakness are returned.
+        Ranking reads plain (card_id, direction, seen, correct) tuples instead of
+        ORM objects, and loads full card rows only for the `limit` winners —
+        hydrating every Card and CardStat dominated this call's cost.
     """
-    cards_with_decks = (
-        db.query(Card, Deck.subject, Deck.topic)
-        .join(Deck, Deck.id == Card.deck_id)
-        .filter(Card.is_active.is_(True))
+    rows = (
+        db.query(CardStat.card_id, CardStat.direction, CardStat.times_seen, CardStat.times_correct)
+        .join(Card, Card.id == CardStat.card_id)
+        .filter(CardStat.user_id == user_id, Card.is_active.is_(True))
+        .order_by(CardStat.card_id, CardStat.id)
         .all()
     )
 
-    all_stats = db.query(CardStat).filter(CardStat.user_id == user_id).all()
-    stats_by_card: dict[int, list[CardStat]] = {}
-    for stat in all_stats:
-        stats_by_card.setdefault(stat.card_id, []).append(stat)
+    def _dir_weakness(seen: int, correct: int) -> float:
+        return 1.0 if seen == 0 else 1.0 - correct / seen
 
-    def _dir_weakness(stat: CardStat) -> float:
-        return 1.0 if stat.times_seen == 0 else 1.0 - stat.times_correct / stat.times_seen
+    # card_id -> [total_seen, total_correct, weakest_direction, dir_weakness]
+    agg: dict[int, list] = {}
+    for card_id, direction, seen, correct in rows:
+        w = _dir_weakness(seen, correct)
+        a = agg.get(card_id)
+        if a is None:
+            agg[card_id] = [seen, correct, direction, w]
+            continue
+        a[0] += seen
+        a[1] += correct
+        if w > a[3]:  # strict: first direction wins ties, as max() did
+            a[2], a[3] = direction, w
+
+    ranked = []
+    for card_id, (seen, correct, direction, dir_w) in agg.items():
+        if seen < 2:
+            continue
+        weakness = 1.0 - correct / seen
+        if weakness > 0:
+            ranked.append((card_id, seen, correct, weakness, direction, dir_w))
+    ranked.sort(key=lambda r: (-r[3], -r[5], r[0]))
+    ranked = ranked[:limit]
+    if not ranked:
+        return []
+
+    cards = {
+        card.id: (card, subject, topic)
+        for card, subject, topic in (
+            db.query(Card, Deck.subject, Deck.topic)
+            .join(Deck, Deck.id == Card.deck_id)
+            .filter(Card.id.in_([r[0] for r in ranked]))
+            .all()
+        )
+    }
 
     results = []
-    for card, subject, topic in cards_with_decks:
-        card_stats = stats_by_card.get(card.id, [])
-
-        if not card_stats:
-            total_seen = 0
-            total_correct = 0
-            weakness_score = 1.0
-            weakest_direction = "word_to_meaning"
-            dir_weakness = 1.0
-        else:
-            total_seen    = sum(s.times_seen for s in card_stats)
-            total_correct = sum(s.times_correct for s in card_stats)
-            weakness_score = 1.0 - total_correct / total_seen if total_seen else 1.0
-            weakest_stat   = max(card_stats, key=_dir_weakness)
-            weakest_direction = weakest_stat.direction
-            dir_weakness   = _dir_weakness(weakest_stat)
-
+    for card_id, seen, correct, weakness, direction, dir_w in ranked:
+        card, subject, topic = cards[card_id]
         results.append({
             "card_id": card.id,
             "term": card.term,
@@ -134,16 +153,13 @@ def get_weakest_cards(db: Session, user_id: int, limit: int = 20) -> list[dict]:
             "native": card.native,
             "subject": subject,
             "topic": topic,
-            "total_seen": total_seen,
-            "total_correct": total_correct,
-            "weakness_score": weakness_score,
-            "weakest_direction": weakest_direction,
-            "dir_weakness": dir_weakness,
+            "total_seen": seen,
+            "total_correct": correct,
+            "weakness_score": weakness,
+            "weakest_direction": direction,
+            "dir_weakness": dir_w,
         })
-
-    results = [r for r in results if r["total_seen"] >= 2 and r["weakness_score"] > 0]
-    results.sort(key=lambda x: (-x["weakness_score"], -x["dir_weakness"]))
-    return results[:limit]
+    return results
 
 
 def log_study_day(db: Session, user_id: int, cards_seen: int) -> None:

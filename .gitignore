@@ -13,5 +13,6 @@ build/
 app/static/icons/node_modules/
 app/static/icons/package.json
 app/static/icons/package-lock.json
-*.DS_Store
+.DS_Store
 docs/superpowers/
+data/.DS_Store

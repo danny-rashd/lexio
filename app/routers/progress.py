@@ -2,7 +2,7 @@ import random as _random
 from datetime import date, timedelta
 
 from fastapi import APIRouter, Depends, Query
-from sqlalchemy import func
+from sqlalchemy import case, func
 from sqlalchemy.orm import Session
 
 from app.database import get_db
@@ -14,18 +14,85 @@ from app.models.settings import UserSetting
 from app.models.user import User
 from app.routers.auth import get_current_user
 from app.services.progress import get_streak, get_weakest_cards
-from app.services.srs import count_due
 
 router = APIRouter(prefix="/api/progress", tags=["progress"])
 
 
 @router.get("/weakest")
 def weakest_cards(
-    limit: int = Query(default=20, ge=1, le=100),
+    limit: int = Query(default=20, ge=1, le=500),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> list[dict]:
     return get_weakest_cards(db, current_user.id, limit=limit)
+
+
+def _deck_stats(db: Session, user_id: int, decks: list[Deck]) -> list[dict]:
+    """
+    Compute per-deck study stats for several decks with three grouped queries.
+
+    Args:
+        db (Session): Database session.
+        user_id (int): Stats are scoped to this user.
+        decks (list[Deck]): Decks to report on.
+
+    Returns:
+        list[dict]: One stats dict per deck, in the order given.
+
+    Notes:
+        Only active cards count. Aggregation happens in SQL so the cost does not
+        grow with the number of CardStat rows loaded into Python.
+    """
+    if not decks:
+        return []
+    ids = [d.id for d in decks]
+    today = date.today()
+
+    totals = dict(
+        db.query(Card.deck_id, func.count(Card.id))
+        .filter(Card.deck_id.in_(ids), Card.is_active.is_(True))
+        .group_by(Card.deck_id)
+        .all()
+    )
+
+    def _stat_query(*cols):
+        return (
+            db.query(Card.deck_id, *cols)
+            .join(Card, Card.id == CardStat.card_id)
+            .filter(CardStat.user_id == user_id, Card.deck_id.in_(ids), Card.is_active.is_(True))
+        )
+
+    seen_rows = {
+        deck_id: (cards_seen, total_seen or 0, total_correct or 0)
+        for deck_id, cards_seen, total_seen, total_correct in _stat_query(
+            func.count(func.distinct(CardStat.card_id)),
+            func.sum(CardStat.times_seen),
+            func.sum(CardStat.times_correct),
+        ).group_by(Card.deck_id).all()
+    }
+    due = dict(
+        _stat_query(func.count(func.distinct(CardStat.card_id)))
+        .filter(CardStat.srs_due_date.isnot(None), CardStat.srs_due_date <= today)
+        .group_by(Card.deck_id)
+        .all()
+    )
+
+    result = []
+    for deck in decks:
+        cards_seen, total_seen, total_correct = seen_rows.get(deck.id, (0, 0, 0))
+        result.append({
+            "deck_id":       deck.id,
+            "category":      deck.category,
+            "subject":       deck.subject,
+            "topic":         deck.topic,
+            "total_cards":   totals.get(deck.id, 0),
+            "cards_seen":    cards_seen,
+            "total_seen":    total_seen,
+            "total_correct": total_correct,
+            "correct_rate":  round(total_correct / total_seen, 4) if total_seen else 0.0,
+            "due_count":     due.get(deck.id, 0),
+        })
+    return result
 
 
 @router.get("/stats")
@@ -37,32 +104,25 @@ def deck_stats(
     deck = db.query(Deck).filter(Deck.id == deck_id).first()
     if not deck:
         return {}
+    return _deck_stats(db, current_user.id, [deck])[0]
 
-    total_cards = db.query(func.count(Card.id)).filter(Card.deck_id == deck_id, Card.is_active.is_(True)).scalar()
-    card_ids    = [c.id for c in db.query(Card.id).filter(Card.deck_id == deck_id, Card.is_active.is_(True)).all()]
-    stats       = (
-        db.query(CardStat)
-        .filter(CardStat.user_id == current_user.id, CardStat.card_id.in_(card_ids))
-        .all()
-    ) if card_ids else []
 
-    cards_seen    = len({s.card_id for s in stats})
-    total_seen    = sum(s.times_seen for s in stats)
-    total_correct = sum(s.times_correct for s in stats)
-    correct_rate  = round(total_correct / total_seen, 4) if total_seen else 0.0
+@router.get("/deck-stats")
+def all_deck_stats(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> list[dict]:
+    """
+    Return /stats for every deck in one request.
 
-    return {
-        "deck_id":      deck.id,
-        "category":     deck.category,
-        "subject":      deck.subject,
-        "topic":        deck.topic,
-        "total_cards":  total_cards,
-        "cards_seen":   cards_seen,
-        "total_seen":   total_seen,
-        "total_correct": total_correct,
-        "correct_rate": correct_rate,
-        "due_count":    count_due(db, deck.id, user_id=current_user.id),
-    }
+    Returns:
+        list[dict]: Same shape as GET /api/progress/stats, one entry per deck.
+
+    Notes:
+        Replaces the home screen's one-request-per-deck fan-out.
+    """
+    decks = db.query(Deck).order_by(Deck.id).all()
+    return _deck_stats(db, current_user.id, decks)
 
 
 @router.get("/streak")
@@ -162,28 +222,34 @@ def due_forecast(
         Future days show only cards scheduled for exactly that date.
     """
     today = date.today()
+    last = today + timedelta(days=6)
     hidden_ids = _hidden_deck_ids(db, current_user.id)
+    q = (
+        db.query(CardStat.card_id, CardStat.srs_due_date)
+        .join(Card, Card.id == CardStat.card_id)
+        .filter(
+            CardStat.user_id == current_user.id,
+            Card.is_active.is_(True),
+            CardStat.srs_due_date.isnot(None),
+            CardStat.srs_due_date <= last,
+        )
+    )
+    if hidden_ids:
+        q = q.filter(Card.deck_id.not_in(hidden_ids))
+
+    # A card is counted once per bucket even if several of its directions fall in it.
+    buckets: dict[date, set[int]] = {}
+    for card_id, due in q.distinct().all():
+        buckets.setdefault(max(due, today), set()).add(card_id)
+
     result = []
     for i in range(7):
         d = today + timedelta(days=i)
-        base = (
-            db.query(func.count(func.distinct(CardStat.card_id)))
-            .join(Card, Card.id == CardStat.card_id)
-            .filter(
-                CardStat.user_id == current_user.id,
-                Card.is_active.is_(True),
-                CardStat.srs_due_date.isnot(None),
-            )
-        )
-        if hidden_ids:
-            base = base.filter(Card.deck_id.not_in(hidden_ids))
-        if i == 0:
-            count = base.filter(CardStat.srs_due_date <= d).scalar() or 0
-            label = "Today"
-        else:
-            count = base.filter(CardStat.srs_due_date == d).scalar() or 0
-            label = d.strftime("%a")
-        result.append({"date": str(d), "label": label, "count": count})
+        result.append({
+            "date":  str(d),
+            "label": "Today" if i == 0 else d.strftime("%a"),
+            "count": len(buckets.get(d, ())),
+        })
     return result
 
 
@@ -286,75 +352,74 @@ def dashboard(
         .all()
     )
 
-    all_stats = db.query(CardStat).filter(CardStat.user_id == current_user.id).all()
-    stats_by_card: dict[int, list[CardStat]] = {}
-    for s in all_stats:
-        stats_by_card.setdefault(s.card_id, []).append(s)
+    def _active_stats(*cols):
+        return (
+            db.query(Deck.subject, *cols)
+            .select_from(CardStat)
+            .join(Card, Card.id == CardStat.card_id)
+            .join(Deck, Deck.id == Card.deck_id)
+            .filter(CardStat.user_id == current_user.id, Card.is_active.is_(True))
+        )
 
-    subject_card_ids: dict[str, list[int]] = {}
-    deck_by_id: dict[int, Deck] = {}
-    for card in db.query(Card).filter(Card.is_active.is_(True)).all():
-        if card.deck_id not in deck_by_id:
-            deck_by_id[card.deck_id] = db.query(Deck).filter(Deck.id == card.deck_id).first()
-        deck = deck_by_id[card.deck_id]
-        if deck:
-            subject_card_ids.setdefault(deck.subject, []).append(card.id)
+    # Per subject + direction: seen / correct totals
+    dir_rows = _active_stats(
+        CardStat.direction, func.sum(CardStat.times_seen), func.sum(CardStat.times_correct)
+    ).group_by(Deck.subject, CardStat.direction).all()
+    dirs_by_subject: dict[str, dict] = {}
+    for subject, direction, seen, correct in dir_rows:
+        seen, correct = seen or 0, correct or 0
+        dirs_by_subject.setdefault(subject, {})[direction] = {
+            "seen": seen, "correct": correct,
+            "rate": round(correct / seen, 4) if seen else 0.0,
+        }
+
+    # Per card: has it any SRS schedule, is any direction overdue, longest interval
+    has_srs = func.count(CardStat.srs_due_date)
+    overdue = func.max(case((CardStat.srs_due_date < today, 1), else_=0))
+    max_interval = func.max(case((CardStat.srs_due_date.isnot(None), CardStat.srs_interval)))
+    card_rows = _active_stats(CardStat.card_id, has_srs, overdue, max_interval).group_by(
+        Deck.subject, CardStat.card_id
+    ).all()
+    seen_cards: dict[str, int] = {}
+    health: dict[str, dict] = {}
+    for subject, _card_id, srs_count, is_overdue, interval in card_rows:
+        seen_cards[subject] = seen_cards.get(subject, 0) + 1
+        h = health.setdefault(subject, {"learning": 0, "mature": 0, "overdue": 0})
+        if not srs_count:
+            continue
+        if is_overdue:
+            h["overdue"] += 1
+        elif interval >= 21:
+            h["mature"] += 1
+        else:
+            h["learning"] += 1
 
     # Quiz cards answered per subject (finished sessions for this user)
-    quiz_cards_by_subject: dict[str, int] = {}
-    sessions = (
-        db.query(QuizSession, Deck)
+    quiz_cards_by_subject = dict(
+        db.query(Deck.subject, func.sum(QuizSession.total))
         .join(Deck, QuizSession.deck_id == Deck.id)
         .filter(QuizSession.user_id == current_user.id, QuizSession.finished_at.isnot(None))
+        .group_by(Deck.subject)
         .all()
     )
-    for sess, deck in sessions:
-        quiz_cards_by_subject[deck.subject] = quiz_cards_by_subject.get(deck.subject, 0) + sess.total
 
     subjects = []
     for subject, total_cards in subject_rows:
-        cids       = subject_card_ids.get(subject, [])
-        subj_stats = [s for cid in cids for s in stats_by_card.get(cid, [])]
-        total_seen    = sum(s.times_seen    for s in subj_stats)
-        total_correct = sum(s.times_correct for s in subj_stats)
-        cards_seen    = len({s.card_id for s in subj_stats})
-
-        dir_agg: dict[str, dict] = {}
-        for s in subj_stats:
-            if s.direction not in dir_agg:
-                dir_agg[s.direction] = {"seen": 0, "correct": 0}
-            dir_agg[s.direction]["seen"]    += s.times_seen
-            dir_agg[s.direction]["correct"] += s.times_correct
-        directions = {
-            d: {
-                "seen":    v["seen"],
-                "correct": v["correct"],
-                "rate":    round(v["correct"] / v["seen"], 4) if v["seen"] else 0.0,
-            }
-            for d, v in dir_agg.items()
-        }
-
-        new_c = learning_c = mature_c = overdue_c = 0
-        for cid in cids:
-            srs_rows = [s for s in stats_by_card.get(cid, []) if s.srs_due_date is not None]
-            if not srs_rows:
-                new_c += 1
-            elif any(s.srs_due_date < today for s in srs_rows):
-                overdue_c += 1
-            elif max(s.srs_interval for s in srs_rows) >= 21:
-                mature_c += 1
-            else:
-                learning_c += 1
+        directions    = dirs_by_subject.get(subject, {})
+        total_seen    = sum(v["seen"] for v in directions.values())
+        total_correct = sum(v["correct"] for v in directions.values())
+        h = health.get(subject, {"learning": 0, "mature": 0, "overdue": 0})
+        scheduled = h["learning"] + h["mature"] + h["overdue"]
 
         subjects.append({
             "subject":          subject,
             "total_cards":      total_cards,
-            "cards_seen":       cards_seen,
+            "cards_seen":       seen_cards.get(subject, 0),
             "total_seen":       total_seen,
             "correct_rate":     round(total_correct / total_seen, 4) if total_seen else 0.0,
             "directions":       directions,
-            "srs_health":       {"new": new_c, "learning": learning_c, "mature": mature_c, "overdue": overdue_c},
-            "quiz_cards_total": quiz_cards_by_subject.get(subject, 0),
+            "srs_health":       {"new": total_cards - scheduled, **h},
+            "quiz_cards_total": quiz_cards_by_subject.get(subject) or 0,
         })
 
     return {
